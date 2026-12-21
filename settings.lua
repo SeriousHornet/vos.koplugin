@@ -2385,43 +2385,152 @@ function SettingsManager:getNavbarMenu(plugin)
                                 ui_val_to_key[v] = k
                             end
                         end
-                        for i = 1, #ui do
-                            local val = ui[i]
-                            if type(val) == "table" and type(val.name) == "string" then
-                                local ui_key = ui_val_to_key[val]
-                                if ui_key and not native_keys[ui_key] and not seen[ui_key] then
-                                    seen[ui_key] = true
-                                    local probe = {}
-                                    local menu_key, menu_text
-                                    local ok = pcall(function() val:addToMainMenu(probe) end)
-                                    if ok then
-                                        for pkey, entry in pairs(probe) do
-                                            if type(entry) == "table"
-                                                and type(entry.callback) == "function"
-                                                and type(entry.text) == "string" and entry.text ~= "" then
-                                                menu_key = pkey
-                                                menu_text = entry.text
-                                                break
+
+                        local function find_menu_action(val)
+                            if type(val.addToMainMenu) ~= "function" then return nil, nil end
+                            local probe = {}
+                            local ok = pcall(function() val:addToMainMenu(probe) end)
+                            if not ok then return nil, nil end
+
+                            local function scan(tbl, depth)
+                                if depth > 4 or type(tbl) ~= "table" then return nil, nil end
+                                for pkey, entry in pairs(tbl) do
+                                    if type(entry) == "table" then
+                                        local text = entry.text
+                                        if type(text) ~= "string" and type(entry.text_func) == "function" then
+                                            local ok_t, t = pcall(entry.text_func)
+                                            if ok_t and type(t) == "string" then text = t end
+                                        end
+                                        if type(entry.callback) == "function"
+                                            and type(text) == "string" and text ~= "" then
+                                            return pkey, text
+                                        end
+                                        if type(entry.sub_item_table) == "table" then
+                                            local mk, mt = scan(entry.sub_item_table, depth + 1)
+                                            if mk then return mk, mt end
+                                        end
+                                        if type(entry.sub_item_table_func) == "function" then
+                                            local ok_s, subt = pcall(entry.sub_item_table_func)
+                                            if ok_s and type(subt) == "table" then
+                                                local mk, mt = scan(subt, depth + 1)
+                                                if mk then return mk, mt end
                                             end
                                         end
                                     end
-                                    local method
-                                    local launch_methods = { "onShow", "show", "open", "launch", "onOpen" }
-                                    for _, m in ipairs(launch_methods) do
-                                        if type(val[m]) == "function" then
-                                            method = m
-                                            break
+                                end
+                                return nil, nil
+                            end
+
+                            return scan(probe, 1)
+                        end
+
+                        local function collect_plugin(ui_key, val)
+                            if type(ui_key) ~= "string" or type(val) ~= "table" then return end
+                            if native_keys[ui_key] or seen[ui_key] then return end
+                            if type(val.name) ~= "string" and not val.addToMainMenu then return end
+
+                            local menu_key, menu_text = find_menu_action(val)
+                            local method
+                            local launch_methods = { "onShow", "show", "open", "launch", "onOpen", "showDialog", "onShowDialog" }
+                            for _, m in ipairs(launch_methods) do
+                                if type(val[m]) == "function" then
+                                    method = m
+                                    break
+                                end
+                            end
+
+                            if menu_key or method then
+                                seen[ui_key] = true
+                                table.insert(plugin_items, {
+                                    text = menu_text or val.fullname or val.name or ui_key,
+                                    plugin_name = ui_key,
+                                    menu_key = menu_key,
+                                    plugin_method = method,
+                                })
+                            end
+                        end
+
+                        -- Include known common plugins even if UI key/name resolution is odd
+                        local fm2 = FileManager.instance
+                        local reader2 = nil
+                        pcall(function() reader2 = require("apps/reader/readerui").instance end)
+                        local known = {
+                            { key = "bookshelf", label = "Bookshelf" },
+                            { key = "coverbrowser", label = "Cover Browser" },
+                            { key = "calibre", label = "Calibre" },
+                            { key = "opds", label = "OPDS" },
+                            { key = "statistics", label = "Statistics" },
+                            { key = "readtimer", label = "Read timer" },
+                            { key = "bookshortcuts", label = "Book shortcuts" },
+                            { key = "wallabag", label = "Wallabag" },
+                            { key = "newsdownloader", label = "News downloader" },
+                            { key = "texteditor", label = "Text editor" },
+                            { key = "terminal", label = "Terminal" },
+                            { key = "profiles", label = "Profiles" },
+                            { key = "archiveviewer", label = "Archive viewer" },
+                            { key = "autoturn", label = "Auto turn" },
+                            { key = "autowarmth", label = "Auto warmth" },
+                            { key = "batterystat", label = "Battery stats" },
+                            { key = "docsettingtweak", label = "Doc settings tweak" },
+                            { key = "exporter", label = "Exporter" },
+                            { key = "gestures", label = "Gestures" },
+                            { key = "hotkeys", label = "Hotkeys" },
+                            { key = "httpinspector", label = "HTTP inspector" },
+                            { key = "japanese", label = "Japanese" },
+                            { key = "keepalive", label = "Keep alive" },
+                            { key = "kosync", label = "KOReader Sync" },
+                            { key = "movetoarchive", label = "Move to archive" },
+                            { key = "perceptionexpander", label = "Perception expander" },
+                            { key = "qrclipboard", label = "QR clipboard" },
+                            { key = "systemstat", label = "System stats" },
+                            { key = "vocabbuilder", label = "Vocabulary builder" },
+                        }
+                        local function try_known(from_ui)
+                            if not from_ui then return end
+                            for _, k in ipairs(known) do
+                                local pv = from_ui[k.key]
+                                if pv and type(pv) == "table" and not seen[k.key] then
+                                    local menu_key, menu_text = find_menu_action(pv)
+                                    local method = k.method
+                                    if not method then
+                                        for _, m in ipairs({ "onShow", "show", "open", "launch", "onOpen", "showDialog", "onShowDialog" }) do
+                                            if type(pv[m]) == "function" then method = m break end
                                         end
                                     end
                                     if menu_key or method then
+                                        seen[k.key] = true
                                         table.insert(plugin_items, {
-                                            text = menu_text or val.name,
-                                            plugin_name = ui_key,
+                                            text = menu_text or k.label,
+                                            plugin_name = k.key,
                                             menu_key = menu_key,
                                             plugin_method = method,
                                         })
                                     end
                                 end
+                            end
+                        end
+                        try_known(fm2)
+                        try_known(reader2)
+
+                        -- Scan ui array entries
+                        for i = 1, #ui do
+                            local val = ui[i]
+                            local ui_key = ui_val_to_key[val]
+                            if not ui_key then
+                                for k, v in pairs(ui) do
+                                    if v == val and type(k) == "string" then
+                                        ui_key = k
+                                        break
+                                    end
+                                end
+                            end
+                            collect_plugin(ui_key, val)
+                        end
+
+                        -- Also scan named ui fields (some plugins/modules are only exposed as ui[key])
+                        for k, v in pairs(ui) do
+                            if type(k) == "string" and type(v) == "table" then
+                                collect_plugin(k, v)
                             end
                         end
                         if #plugin_items == 0 then

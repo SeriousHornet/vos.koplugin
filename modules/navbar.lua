@@ -524,31 +524,142 @@ local function onTabCustom(tab_id)
         return
     end
 
-    if ct.source == "dispatcher" and ct.dispatcher_action then
-        local action = Dispatcher.settingsList and Dispatcher.settingsList[ct.dispatcher_action]
-        if action then
-            UIManager:sendEvent(Event:new(action.event, action.arg))
-            return
+    pcall(function() if Dispatcher.init then Dispatcher:init() end end)
+
+    local function getDispatcherAction(key)
+        if not key then return nil end
+        local settingsList = Dispatcher.settingsList
+        if not settingsList then
+            pcall(function()
+                local i = 1
+                while true do
+                    local name, val = debug.getupvalue(Dispatcher.registerAction, i)
+                    if not name then break end
+                    if name == "settingsList" then
+                        settingsList = val
+                        break
+                    end
+                    i = i + 1
+                end
+            end)
         end
+        return settingsList and settingsList[key] or nil
     end
 
-    if ct.fm_key and ct.fm_method then
-        local fm = FileManager.instance
-        local plugin = fm and fm[ct.fm_key]
-        if plugin and type(plugin[ct.fm_method]) == "function" then
-            plugin[ct.fm_method](plugin)
-            return
+    local function runDispatcherAction(key)
+        local action = getDispatcherAction(key)
+        if not action then
+            UIManager:show(InfoMessage:new { text = _("Action not found: ") .. tostring(key), timeout = 3 })
+            return true
         end
-        UIManager:show(InfoMessage:new { text = _("Plugin not available: ") .. ct.fm_key, timeout = 3 })
+
+        local ok_enabled, enabled = pcall(function()
+            return Dispatcher.isActionEnabled and Dispatcher:isActionEnabled(action)
+        end)
+        local disabled_in_context = (ok_enabled and enabled == false)
+
+        local ok_exec, exec_err = pcall(function()
+            local v = action.arg
+            if v == nil then v = true end
+            Dispatcher:execute({ [key] = v }, { qm_show = false })
+        end)
+        if ok_exec then
+            if action.event and action.category ~= "none" then
+                pcall(function()
+                    if action.arg ~= nil then
+                        UIManager:sendEvent(Event:new(action.event, action.arg))
+                    else
+                        UIManager:sendEvent(Event:new(action.event))
+                    end
+                end)
+            end
+            return true
+        end
+
+        if action.event then
+            local ok_ev = pcall(function()
+                if action.arg ~= nil then
+                    UIManager:sendEvent(Event:new(action.event, action.arg))
+                else
+                    UIManager:sendEvent(Event:new(action.event))
+                end
+            end)
+            if ok_ev then return true end
+        end
+
+        local why = disabled_in_context and _(" (not available in this context)") or ""
+        local errtxt = tostring(exec_err or "unknown")
+        UIManager:show(InfoMessage:new { text = _("Action failed: ") .. tostring(key) .. why .. "\n" .. errtxt, timeout = 4 })
+        return true
+    end
+
+    if ct.source == "dispatcher" and ct.dispatcher_action then
+        runDispatcherAction(ct.dispatcher_action)
+        return
+    end
+
+    if ct.source == "plugin" or ct.plugin_key or ct.menu_key or ct.plugin_method then
+        local fm = FileManager.instance
+        local reader = nil
+        pcall(function()
+            local ReaderUI = require("apps/reader/readerui")
+            reader = ReaderUI.instance
+        end)
+        local function find_plugin(key)
+            if not key then return nil end
+            local p = fm and fm[key]
+            if p then return p end
+            if reader and reader[key] then return reader[key] end
+            if fm then
+                for _, v in ipairs(fm) do
+                    if type(v) == "table" and (v.name == key or type(v[key]) ~= "nil") then
+                        -- ignore
+                    end
+                end
+                for i = 1, #fm do
+                    local v = fm[i]
+                    if type(v) == "table" and v.name == key then return v end
+                end
+            end
+            if reader then
+                for i = 1, #reader do
+                    local v = reader[i]
+                    if type(v) == "table" and v.name == key then return v end
+                end
+            end
+            return nil
+        end
+
+        local plugin = find_plugin(ct.plugin_key or ct.fm_key)
+        if plugin then
+            if ct.menu_key and type(plugin.addToMainMenu) == "function" then
+                local probe = {}
+                local ok_probe = pcall(function() plugin:addToMainMenu(probe) end)
+                if ok_probe then
+                    local entry = probe[ct.menu_key]
+                    if type(entry) == "table" and type(entry.callback) == "function" then
+                        local ok_cb = pcall(entry.callback)
+                        if ok_cb then return end
+                    end
+                end
+            end
+            local method = ct.plugin_method or ct.fm_method
+            if method and type(plugin[method]) == "function" then
+                local ok = pcall(plugin[method], plugin)
+                if ok then return end
+            end
+            if type(plugin.onShow) == "function" then
+                local ok = pcall(plugin.onShow, plugin)
+                if ok then return end
+            end
+        end
+        UIManager:show(InfoMessage:new { text = _("Plugin not available: ") .. tostring(ct.plugin_key or ct.fm_key or ct.label), timeout = 3 })
         return
     end
 
     if ct.dispatcher_action then
-        local action = Dispatcher.settingsList and Dispatcher.settingsList[ct.dispatcher_action]
-        if action then
-            UIManager:sendEvent(Event:new(action.event, action.arg))
-            return
-        end
+        runDispatcherAction(ct.dispatcher_action)
+        return
     end
 
     UIManager:show(InfoMessage:new { text = _("Custom tab action not configured correctly."), timeout = 3 })
